@@ -77,22 +77,57 @@ def get_storage_backend_info() -> Dict[str, Any]:
     }
 
 
+def _use_postgres() -> bool:
+    url = os.getenv("DATABASE_URL", "").strip().lower()
+    return url.startswith("postgres://") or url.startswith("postgresql://")
+
+
+class _DualDBCursor:
+    """Thin wrapper normalizing SQLite (`?`) vs PostgreSQL (`%s`) placeholders."""
+
+    def __init__(self, conn, is_pg: bool):
+        self._conn = conn
+        self._is_pg = is_pg
+
+    def execute(self, sql: str, params: tuple = ()):
+        if self._is_pg:
+            pg_sql = sql.replace("?", "%s")
+            cur = self._conn.cursor()
+            cur.execute(pg_sql, params)
+            return cur
+        return self._conn.execute(sql, params)
+
+
 @contextmanager
-def get_connection() -> Generator[sqlite3.Connection, None, None]:
-    """Context manager for thread-safe SQLite connections with WAL mode."""
-    conn = sqlite3.connect(get_db_path(), timeout=30.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=30000;")
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+def get_connection() -> Generator[Any, None, None]:
+    """Context manager for thread-safe SQLite (WAL) or PostgreSQL connections."""
+    if _use_postgres():
+        import psycopg
+        from psycopg.rows import dict_row
+
+        conn = psycopg.connect(os.getenv("DATABASE_URL", "").strip(), row_factory=dict_row)
+        try:
+            yield _DualDBCursor(conn, is_pg=True)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    else:
+        conn = sqlite3.connect(get_db_path(), timeout=30.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA busy_timeout=30000;")
+            yield _DualDBCursor(conn, is_pg=False)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
 
 def _ensure_workspace_columns(conn: sqlite3.Connection) -> None:
@@ -113,7 +148,81 @@ def _ensure_workspace_columns(conn: sqlite3.Connection) -> None:
 
 def initialize_database() -> None:
     """Create all database tables and workspace indexes if they don't exist."""
-    with get_connection() as conn:
+    if _use_postgres():
+        with get_connection() as db:
+            stmts = [
+                """CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    product_name TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    status TEXT DEFAULT 'active',
+                    state_json TEXT
+                )""",
+                """CREATE TABLE IF NOT EXISTS approved_features (
+                    id SERIAL PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    session_id TEXT,
+                    feature_name TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    priority_score DOUBLE PRECISION,
+                    reason TEXT,
+                    approved_at TEXT NOT NULL,
+                    prd_generated INTEGER DEFAULT 0
+                )""",
+                """CREATE TABLE IF NOT EXISTS prds (
+                    id SERIAL PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    session_id TEXT,
+                    feature_name TEXT NOT NULL,
+                    priority TEXT,
+                    prd_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS sprint_plans (
+                    id SERIAL PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    session_id TEXT,
+                    sprint_name TEXT NOT NULL,
+                    sprint_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS rejected_features (
+                    id SERIAL PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    session_id TEXT,
+                    feature_name TEXT NOT NULL,
+                    rejection_reason TEXT,
+                    rejected_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS error_logs (
+                    id SERIAL PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    timestamp TEXT NOT NULL,
+                    agent_name TEXT NOT NULL,
+                    session_id TEXT,
+                    error_message TEXT NOT NULL,
+                    retry_count INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'failed'
+                )""",
+                """CREATE TABLE IF NOT EXISTS product_decisions (
+                    id SERIAL PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    session_id TEXT,
+                    decision_type TEXT NOT NULL,
+                    decision_text TEXT NOT NULL,
+                    made_by TEXT DEFAULT 'PM',
+                    created_at TEXT NOT NULL
+                )""",
+            ]
+            for s in stmts:
+                db.execute(s)
+            for table in _TABLES_WITH_WORKSPACE:
+                db.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_workspace ON {table}(workspace_id)")
+        return
+
+    with get_connection() as db:
+        conn = db._conn
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
@@ -197,11 +306,22 @@ def save_session(
     workspace_id: str = "default",
 ) -> None:
     with get_connection() as conn:
-        conn.execute("""
-            INSERT OR REPLACE INTO sessions
-                (session_id, workspace_id, product_name, created_at, state_json)
-            VALUES (?, ?, ?, ?, ?)
-        """, (session_id, workspace_id, product_name, datetime.now().isoformat(), state_json))
+        if _use_postgres():
+            conn.execute("""
+                INSERT INTO sessions (session_id, workspace_id, product_name, created_at, state_json)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (session_id) DO UPDATE SET
+                    workspace_id = EXCLUDED.workspace_id,
+                    product_name = EXCLUDED.product_name,
+                    created_at = EXCLUDED.created_at,
+                    state_json = EXCLUDED.state_json
+            """, (session_id, workspace_id, product_name, datetime.now().isoformat(), state_json))
+        else:
+            conn.execute("""
+                INSERT OR REPLACE INTO sessions
+                    (session_id, workspace_id, product_name, created_at, state_json)
+                VALUES (?, ?, ?, ?, ?)
+            """, (session_id, workspace_id, product_name, datetime.now().isoformat(), state_json))
 
 
 def load_session(
@@ -405,18 +525,35 @@ def restore_workspace_backup(
 
     with get_connection() as conn:
         for row in tables.get("sessions", []):
-            conn.execute(
-                "INSERT OR REPLACE INTO sessions (session_id, workspace_id, product_name, created_at, status, state_json) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    row["session_id"],
-                    target_workspace_id,
-                    row["product_name"],
-                    row["created_at"],
-                    row.get("status", "active"),
-                    row.get("state_json"),
-                ),
-            )
+            if _use_postgres():
+                conn.execute(
+                    "INSERT INTO sessions (session_id, workspace_id, product_name, created_at, status, state_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT (session_id) DO UPDATE SET "
+                    "workspace_id = EXCLUDED.workspace_id, product_name = EXCLUDED.product_name, "
+                    "created_at = EXCLUDED.created_at, status = EXCLUDED.status, state_json = EXCLUDED.state_json",
+                    (
+                        row["session_id"],
+                        target_workspace_id,
+                        row["product_name"],
+                        row["created_at"],
+                        row.get("status", "active"),
+                        row.get("state_json"),
+                    ),
+                )
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO sessions (session_id, workspace_id, product_name, created_at, status, state_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        row["session_id"],
+                        target_workspace_id,
+                        row["product_name"],
+                        row["created_at"],
+                        row.get("status", "active"),
+                        row.get("state_json"),
+                    ),
+                )
             counts["sessions"] = counts.get("sessions", 0) + 1
 
         for row in tables.get("approved_features", []):

@@ -145,3 +145,28 @@ def test_workspace_isolation_and_backup_restore(tmp_path, monkeypatch):
     gamma_sessions = list_sessions(workspace_id="ws_gamma")
     assert len(gamma_sessions) == 1
     assert gamma_sessions[0]["product_name"] == "Product A"
+
+
+def test_postgres_backend_routing_and_placeholder_translation(monkeypatch):
+    from tools.database_tool import _use_postgres, _DualDBCursor, get_storage_backend_info
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db.example.com:5432/sprintcraft")
+    assert _use_postgres() is True
+    info = get_storage_backend_info()
+    assert info["backend"] == "external"
+    assert info["persistent_across_restarts"] is True
+
+    executed = []
+
+    class FakeCursor:
+        def execute(self, sql, params=()):
+            executed.append((sql, params))
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCursor()
+
+    dual = _DualDBCursor(FakeConn(), is_pg=True)
+    dual.execute("SELECT * FROM sessions WHERE session_id = ? AND workspace_id = ?", ("s1", "ws1"))
+    assert executed[0][0] == "SELECT * FROM sessions WHERE session_id = %s AND workspace_id = %s"
+    assert executed[0][1] == ("s1", "ws1")

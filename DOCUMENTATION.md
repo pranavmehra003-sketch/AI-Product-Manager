@@ -71,7 +71,7 @@ Implemented in `tools/openai_tool.py`:
 
 ## 🗄️ 4. Database Schema & Persistence
 
-Managed by `tools/database_tool.py` (SQLite with `PRAGMA journal_mode=WAL`, `busy_timeout=30000`) and `memory/long_term.py`:
+Managed by `tools/database_tool.py` (dual-backend: **PostgreSQL** via `psycopg` when `DATABASE_URL` is configured, or **SQLite WAL** with `busy_timeout=30000` locally) and `memory/long_term.py`:
 
 | Table | Key Columns | Purpose |
 |---|---|---|
@@ -93,20 +93,20 @@ The **Session History & Workspace Backup** tab provides one-click JSON export (`
 ## 🧪 5. Testing & Performance Report
 
 ### Unit & Integration Tests (`pytest -v tests/`)
-Executed against `tests/test_llm_and_security.py` and `tests/test_agents_and_workflow.py`:
-- **Passed (10/10 deterministic unit & workflow tests):**
+Executed against `tests/test_llm_and_security.py` and `tests/test_agents_and_workflow.py` (**12 passed, 0 failed**):
+- **Passed (12/12):**
   - Default & deprecated-model normalization to `gemini-3.8-flash`
   - Concurrent cross-thread `LLMConfig` API key isolation (0 leaks, global `os.environ` untouched)
   - Transient vs non-transient error retry classification (401 fails fast on attempt 1)
   - JSON extraction (raw, fenced, prose-wrapped, invalid rejection)
   - `safe_html` XSS payload escaping
   - SQLite `workspace_id` isolation & backup/restore roundtrip
+  - PostgreSQL (`DATABASE_URL` + `psycopg`) dual-backend routing & `?` → `%s` placeholder translation
   - Individual execution of all 7 agents (`feedback`, `competitor`, `analytics`, `prioritization`, `prd`, `sprint`, `roadmap`)
   - Dynamic current-year competitor search (zero hardcoded `2024`) + source URLs + provenance
   - Orchestrator honest error propagation (`allow_simulation_fallback=False`) and explicit simulation labeling (`allow_simulation_fallback=True`)
-- **Live External Integration Checks:**
-  - **DuckDuckGo (`ddgs`):** Verified live 2026 search returning URLs and UTC timestamps.
-  - **Google Gemini 3.8 Flash (`google-genai`):** Verified live endpoint routing and retry handling (returned transient `503 UNAVAILABLE` during peak demand across 3/3 attempts, surfaced honestly as `error`).
+  - **Live Google Gemini 3.8 Flash (`google-genai`) integration test (`test_live_gemini_feedback_agent`)**: **PASSED**
+- **Live DuckDuckGo (`ddgs`) Check:** Verified live 2026 search returning URLs and UTC timestamps.
 
 ### Controlled Concurrency & Load Test (`tests/load_test.py`)
 Simulates 100, 500, and 1,000 concurrent users exercising `LLMConfig` context isolation + SQLite WAL reads/writes (with mocked 5ms LLM I/O):
