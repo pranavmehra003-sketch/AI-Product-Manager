@@ -1,5 +1,5 @@
 """
-Long-term memory — SQLite-backed persistent store for product decisions.
+Long-term memory — Workspace-isolated persistent store for product decisions.
 Wraps database_tool.py with a convenient interface.
 """
 from __future__ import annotations
@@ -20,17 +20,19 @@ from tools.database_tool import (
     save_error_log,
     get_error_logs,
     save_decision,
+    export_workspace_backup,
+    restore_workspace_backup,
 )
 
 
 class LongTermMemory:
     """
-    Persistent memory backed by SQLite.
-    Remembers approved/rejected features, PRDs, sprints, and decisions
-    across sessions.
+    Persistent memory backed by SQLite (or external DB when configured).
+    Every operation is scoped to `workspace_id` to prevent cross-user data leaks.
     """
 
-    def __init__(self):
+    def __init__(self, workspace_id: str = "default"):
+        self.workspace_id = workspace_id or "default"
         initialize_database()
 
     # ─── Sessions ──────────────────────────────────────────────────────────────
@@ -39,15 +41,15 @@ class LongTermMemory:
         """Persist the full session state."""
         try:
             state_json = state.model_dump_json() if hasattr(state, "model_dump_json") else json.dumps(state)
-            save_session(session_id, product_name, state_json)
+            save_session(session_id, product_name, state_json, workspace_id=self.workspace_id)
         except Exception as e:
             print(f"[LTM] Failed to save session: {e}")
 
     def load_session(self, session_id: str) -> Optional[Dict[str, Any]]:
-        return load_session(session_id)
+        return load_session(session_id, workspace_id=self.workspace_id)
 
     def list_sessions(self) -> List[Dict[str, Any]]:
-        return list_sessions()
+        return list_sessions(workspace_id=self.workspace_id)
 
     # ─── Features ──────────────────────────────────────────────────────────────
 
@@ -60,20 +62,23 @@ class LongTermMemory:
         reason: str,
     ) -> None:
         try:
-            save_approved_feature(session_id, feature_name, priority, priority_score, reason)
+            save_approved_feature(
+                session_id, feature_name, priority, priority_score, reason,
+                workspace_id=self.workspace_id,
+            )
         except Exception as e:
             print(f"[LTM] Failed to save approved feature: {e}")
 
     def remember_rejected_feature(self, session_id: str, feature_name: str, reason: str) -> None:
         try:
-            save_rejected_feature(session_id, feature_name, reason)
+            save_rejected_feature(session_id, feature_name, reason, workspace_id=self.workspace_id)
         except Exception as e:
             print(f"[LTM] Failed to save rejected feature: {e}")
 
     def get_past_features(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """Retrieve previously approved features for context."""
+        """Retrieve previously approved features for context (workspace-scoped)."""
         try:
-            return get_past_approved_features(limit)
+            return get_past_approved_features(limit, workspace_id=self.workspace_id)
         except Exception:
             return []
 
@@ -94,13 +99,13 @@ class LongTermMemory:
 
     def save_prd(self, session_id: str, feature_name: str, priority: str, prd_data: Dict) -> None:
         try:
-            save_prd(session_id, feature_name, priority, prd_data)
+            save_prd(session_id, feature_name, priority, prd_data, workspace_id=self.workspace_id)
         except Exception as e:
             print(f"[LTM] Failed to save PRD: {e}")
 
-    def list_prds(self) -> List[Dict[str, Any]]:
+    def list_prds(self, limit: int = 20) -> List[Dict[str, Any]]:
         try:
-            return list_prds()
+            return list_prds(limit=limit, workspace_id=self.workspace_id)
         except Exception:
             return []
 
@@ -108,7 +113,7 @@ class LongTermMemory:
 
     def save_sprint(self, session_id: str, sprint_name: str, sprint_data: Dict) -> None:
         try:
-            save_sprint_plan(session_id, sprint_name, sprint_data)
+            save_sprint_plan(session_id, sprint_name, sprint_data, workspace_id=self.workspace_id)
         except Exception as e:
             print(f"[LTM] Failed to save sprint: {e}")
 
@@ -123,13 +128,16 @@ class LongTermMemory:
         status: str = "failed",
     ) -> None:
         try:
-            save_error_log(agent_name, session_id, error_message, retry_count, status)
+            save_error_log(
+                agent_name, session_id, error_message, retry_count, status,
+                workspace_id=self.workspace_id,
+            )
         except Exception as e:
             print(f"[LTM] Failed to log error: {e}")
 
     def get_errors(self, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
         try:
-            return get_error_logs(session_id)
+            return get_error_logs(session_id, workspace_id=self.workspace_id)
         except Exception:
             return []
 
@@ -137,6 +145,17 @@ class LongTermMemory:
 
     def log_decision(self, session_id: str, decision_type: str, decision_text: str, made_by: str = "PM") -> None:
         try:
-            save_decision(session_id, decision_type=decision_type, decision_text=decision_text, made_by=made_by)
+            save_decision(
+                session_id, decision_type=decision_type, decision_text=decision_text,
+                made_by=made_by, workspace_id=self.workspace_id,
+            )
         except Exception as e:
             print(f"[LTM] Failed to log decision: {e}")
+
+    # ─── Backup & Recovery ─────────────────────────────────────────────────────
+
+    def export_backup(self) -> Dict[str, Any]:
+        return export_workspace_backup(workspace_id=self.workspace_id)
+
+    def restore_backup(self, backup_data: Dict[str, Any]) -> Dict[str, int]:
+        return restore_workspace_backup(backup_data, target_workspace_id=self.workspace_id)

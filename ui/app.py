@@ -3,10 +3,12 @@ AI Product Manager — Main Streamlit Application
 Multi-Agent Product Intelligence System
 """
 from __future__ import annotations
+import hashlib
 import json
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 
 # Add project root to sys.path
@@ -38,25 +40,31 @@ load_css()
 # ─── Imports after path setup ─────────────────────────────────────────────────
 from agents.orchestrator import Orchestrator
 from tools.openai_tool import (
+    LLMConfig,
     is_api_key_configured, is_gemini_configured, is_openai_configured,
     get_active_provider, get_active_model_display,
 )
+from tools.database_tool import get_storage_backend_info
 from tools.file_tool import parse_feedback_csv, parse_analytics_json, validate_feedback_list
 from ui.legal import render_cookie_consent, render_legal_hub, render_legal_footer
 from tools.export_tool import prd_to_markdown, sprint_to_markdown, features_to_csv, competitor_to_markdown
-import agents.roadmap_agent as roadmap_agent
 from ui.components import (
+    safe_html,
     render_header, render_workflow_steps, render_all_agent_statuses,
     render_priority_table, render_feature_approval, render_prd,
     render_sprint_board, render_priority_chart, render_feedback_issues,
     render_analytics_chart, render_spider_chart, render_success_banner,
-    render_error_banner,
+    render_warning_banner, render_error_banner,
 )
 
 # ─── Session State Initialization ────────────────────────────────────────────
 def init_session():
     defaults = {
         "orchestrator": None,
+        "workspace_id": f"ws_{uuid.uuid4().hex[:10]}",
+        "user_gemini_key": "",
+        "user_openai_key": "",
+        "allow_simulation_fallback": False,
         "step": 0,  # 0=config, 1=analyze, 2=prioritize, 3=approve, 4=prd, 5=sprint, 6=done
         "agent_statuses": {},
         "feedback_list": [],
@@ -76,11 +84,30 @@ def init_session():
 init_session()
 
 
+def get_session_llm_config() -> LLMConfig:
+    """Build an isolated per-session LLMConfig (never writes to global os.environ)."""
+    return LLMConfig(
+        provider="auto",
+        gemini_api_key=st.session_state.get("user_gemini_key") or None,
+        openai_api_key=st.session_state.get("user_openai_key") or None,
+    )
+
+
 def get_orchestrator() -> Orchestrator:
     orch = st.session_state.get("orchestrator")
+    llm_cfg = get_session_llm_config()
+    ws_id = st.session_state.get("workspace_id", "default")
+    allow_sim = bool(st.session_state.get("allow_simulation_fallback", False))
     if orch is None:
-        orch = Orchestrator()
+        orch = Orchestrator(
+            workspace_id=ws_id,
+            llm_config=llm_cfg,
+            allow_simulation_fallback=allow_sim,
+        )
         st.session_state["orchestrator"] = orch
+    else:
+        orch.set_llm_config(llm_cfg)
+        orch.set_simulation_fallback(allow_sim)
     return orch
 
 
@@ -107,43 +134,68 @@ with st.sidebar:
     <hr style="border-color:#1e293b; margin:12px 0;">
     """, unsafe_allow_html=True)
 
-    # API Key status — prefer Gemini, fall back to OpenAI
-    gemini_ok = is_gemini_configured()
-    openai_ok = is_openai_configured()
-    active = get_active_provider()
+    # API Key status — isolated per user session (never stored in global os.environ)
+    session_llm_cfg = get_session_llm_config()
+    gemini_ok = is_gemini_configured(session_llm_cfg)
+    openai_ok = is_openai_configured(session_llm_cfg)
+    active = get_active_provider(session_llm_cfg)
 
     if gemini_ok:
-        st.markdown(f"✅ **Gemini API:** Connected")
-        st.markdown(f"<div style='font-size:0.75rem; color:#4ade80; margin-top:-6px;'>Model: {get_active_model_display()}</div>", unsafe_allow_html=True)
+        st.markdown("✅ **Gemini API:** Connected (Session Isolated)")
+        st.markdown(f"<div style='font-size:0.75rem; color:#4ade80; margin-top:-6px;'>Model: {safe_html(get_active_model_display(session_llm_cfg))}</div>", unsafe_allow_html=True)
     elif openai_ok:
-        st.markdown(f"✅ **OpenAI API:** Connected")
-        st.markdown(f"<div style='font-size:0.75rem; color:#60a5fa; margin-top:-6px;'>Model: {get_active_model_display()}</div>", unsafe_allow_html=True)
+        st.markdown("✅ **OpenAI API:** Connected (Session Isolated)")
+        st.markdown(f"<div style='font-size:0.75rem; color:#60a5fa; margin-top:-6px;'>Model: {safe_html(get_active_model_display(session_llm_cfg))}</div>", unsafe_allow_html=True)
     else:
         st.markdown("⚠️ **AI API:** Not configured")
-        st.markdown("<div style='font-size:0.78rem; color:#fbbf24; margin-top:-4px;'>Set either key below (Gemini recommended)</div>", unsafe_allow_html=True)
+        st.markdown("<div style='font-size:0.78rem; color:#fbbf24; margin-top:-4px;'>Set your own key below (kept in your session only)</div>", unsafe_allow_html=True)
 
-        with st.expander("🔑 Enter API Keys", expanded=True):
-            gemini_key_input = st.text_input(
-                "Google Gemini API Key (Recommended)",
-                type="password",
-                key="gemini_key_input",
-                placeholder="Paste from https://aistudio.google.com/apikey",
-                help="Gemini is cheaper and faster for structured JSON output",
-            )
-            if gemini_key_input:
-                os.environ["GOOGLE_API_KEY"] = gemini_key_input
-                st.success("✅ Gemini API key set! Reload to apply.")
+    with st.expander("🔑 Session API Keys & Mode", expanded=not (gemini_ok or openai_ok)):
+        gemini_key_input = st.text_input(
+            "Google Gemini API Key",
+            type="password",
+            value=st.session_state.get("user_gemini_key", ""),
+            key="gemini_key_input",
+            placeholder="Paste from https://aistudio.google.com/apikey",
+            help="Stored strictly in your private browser session, never in global server env.",
+        )
+        if gemini_key_input != st.session_state.get("user_gemini_key", ""):
+            st.session_state["user_gemini_key"] = gemini_key_input.strip()
+            st.rerun()
 
-            st.markdown("---")
-            openai_key_input = st.text_input(
-                "OpenAI API Key (Alternative)",
-                type="password",
-                key="openai_key_input",
-                placeholder="Paste from https://platform.openai.com/api-keys",
-            )
-            if openai_key_input:
-                os.environ["OPENAI_API_KEY"] = openai_key_input
-                st.success("✅ OpenAI API key set! Reload to apply.")
+        openai_key_input = st.text_input(
+            "OpenAI API Key (Alternative)",
+            type="password",
+            value=st.session_state.get("user_openai_key", ""),
+            key="openai_key_input",
+            placeholder="Paste from https://platform.openai.com/api-keys",
+        )
+        if openai_key_input != st.session_state.get("user_openai_key", ""):
+            st.session_state["user_openai_key"] = openai_key_input.strip()
+            st.rerun()
+
+        st.session_state["allow_simulation_fallback"] = st.checkbox(
+            "🧪 Allow Demo Simulation Fallback on API Error",
+            value=bool(st.session_state.get("allow_simulation_fallback", False)),
+            help="When OFF (recommended), API failures are reported honestly. When ON, failed AI calls fall back to clearly labeled demo simulation.",
+        )
+
+    with st.expander("🔐 Private Workspace Isolation", expanded=False):
+        st.caption(f"Active Workspace: `{st.session_state['workspace_id']}`")
+        ws_passphrase = st.text_input(
+            "Workspace Passphrase (optional)",
+            type="password",
+            key="ws_passphrase_input",
+            placeholder="Enter passphrase to switch/sync workspace",
+            help="Sessions, PRDs, and logs are isolated per workspace.",
+        )
+        if ws_passphrase:
+            new_ws = "ws_" + hashlib.sha256(ws_passphrase.encode("utf-8")).hexdigest()[:12]
+            if new_ws != st.session_state["workspace_id"]:
+                st.session_state["workspace_id"] = new_ws
+                st.session_state["orchestrator"] = None
+                st.success("Switched to isolated workspace.")
+                st.rerun()
 
     st.markdown("---")
 
@@ -168,12 +220,11 @@ with st.sidebar:
         render_all_agent_statuses(st.session_state.agent_statuses)
 
     st.markdown("---")
-    footer_model = get_active_model_display() if is_api_key_configured() else "Configure API key →"
-    footer_provider = "Gemini or OpenAI"
+    footer_model = get_active_model_display(session_llm_cfg) if is_api_key_configured(session_llm_cfg) else "Configure API key →"
     st.markdown(f"""
     <div style="color:#64748b; font-size:0.72rem; text-align:center;">
-        6 AI Agents • RAG • Long-Term Memory<br>
-        Powered by <span style="color:#94a3b8;">{footer_model}</span>
+        7 AI Agents • RAG • Workspace Isolated<br>
+        Powered by <span style="color:#94a3b8;">{safe_html(footer_model)}</span>
     </div>
     """, unsafe_allow_html=True)
 
@@ -265,8 +316,8 @@ if "New Analysis" in nav:
         if start_btn:
             if not form_consent:
                 render_error_banner("⚠️ Consent required: Please check the compliance verification box above before starting analysis.")
-            elif not is_api_key_configured():
-                render_error_banner("Please configure your Google Gemini (or OpenAI) API key in the sidebar first.")
+            elif not is_api_key_configured(get_session_llm_config()) and not st.session_state.get("allow_simulation_fallback", False):
+                render_error_banner("Please configure your Google Gemini (or OpenAI) API key in the sidebar, or enable Demo Simulation Fallback.")
             else:
                 # Load feedback
                 if feedback_file:
@@ -385,19 +436,37 @@ if "New Analysis" in nav:
                         st.markdown(f"""
                         <div style="background:rgba(26,34,53,0.8); border:1px solid #1e293b;
                                     border-radius:8px; padding:10px 14px; margin:4px 0;">
-                            <span style="color:#f1f5f9; font-weight:500;">{req.get('feature','')}</span>
+                            <span style="color:#f1f5f9; font-weight:500;">{safe_html(req.get('feature',''))}</span>
                             <span style="float:right; color:#3b82f6; font-size:0.8rem;">
-                                {req.get('frequency',0)} requests
+                                {safe_html(req.get('frequency',0))} requests
                             </span>
                         </div>
                         """, unsafe_allow_html=True)
 
-        # Proceed button
+        # Proceed button — reflect true agent outcomes honestly
         if st.session_state.analysis_done:
-            render_success_banner("All 3 analysis agents completed successfully!")
-            if st.button("➡️ View Priority Recommendations", type="primary", key="goto_priority_btn"):
-                st.session_state.step = 2
-                st.rerun()
+            statuses = st.session_state.agent_statuses
+            analysis_keys = ["feedback_agent", "competitor_agent", "analytics_agent", "prioritization_agent"]
+            failed_agents = [k for k in analysis_keys if statuses.get(k, {}).get("status") == "error"]
+            sim_agents = [k for k in analysis_keys if statuses.get(k, {}).get("status") == "simulated"]
+
+            if failed_agents:
+                render_error_banner(
+                    f"Some agents failed ({', '.join(failed_agents)}). "
+                    "Review Error Logs or enable Demo Simulation Fallback in the sidebar."
+                )
+            elif sim_agents:
+                render_warning_banner(
+                    f"Completed with Demo Simulation fallback for: {', '.join(sim_agents)}. "
+                    "Outputs marked 🧪 are simulated, not live AI."
+                )
+            else:
+                render_success_banner("All analysis and prioritization agents completed with live AI!")
+
+            if state.prioritization_result and (state.prioritization_result or {}).get("features"):
+                if st.button("➡️ View Priority Recommendations", type="primary", key="goto_priority_btn"):
+                    st.session_state.step = 2
+                    st.rerun()
 
     # ── STEP 2: PRIORITIZATION ────────────────────────────────────────────────
     elif st.session_state.step == 2:
@@ -713,9 +782,20 @@ elif "View Results" in nav:
         with tabs[1]:
             ca = state.competitor_analysis
             if ca:
+                prov = ca.get("data_provenance", "ai_inferred")
+                researched_at = ca.get("researched_at", "N/A")
+                prov_labels = {
+                    "web_researched": "🌐 Live Web Researched",
+                    "mixed": "🌐 Live Web Researched + AI Synthesis",
+                    "ai_inferred": "🤖 AI-Inferred Market Knowledge (0 web results)",
+                    "simulated": "🧪 Demo Simulation (Not live data)",
+                }
+                st.caption(f"**Provenance:** {prov_labels.get(prov, prov)} • **Retrieved:** {researched_at}")
                 st.info(ca.get("analysis_summary", ""))
                 for comp in ca.get("competitors", []):
                     with st.expander(f"🏢 {comp.get('name', '')}"):
+                        if comp.get("pricing"):
+                            st.caption(f"Pricing: {comp.get('pricing')}")
                         c1, c2 = st.columns(2)
                         with c1:
                             st.markdown("**Strengths**")
@@ -728,6 +808,15 @@ elif "View Results" in nav:
                 st.markdown("**Market Gaps**")
                 for gap in ca.get("market_gaps", []):
                     st.markdown(f"🎯 {gap}")
+                sources = ca.get("researched_sources", [])
+                if sources:
+                    st.markdown("**🔗 Researched Sources & Dates**")
+                    for src in sources:
+                        title = src.get("title", "Source")
+                        url = src.get("url", "")
+                        dt = src.get("retrieved_at", "")
+                        if url:
+                            st.markdown(f"- [{title}]({url}) *(retrieved {dt})*")
             else:
                 st.info("No competitor analysis available yet.")
 
@@ -800,16 +889,11 @@ elif "Roadmap" in nav:
 
             if st.button("🗺️ Generate Roadmap", type="primary", key="gen_roadmap_btn"):
                 with st.spinner("AI is generating your product roadmap..."):
-                    result = roadmap_agent.run(
-                        prioritization_result=pr,
-                        product_name=state.product_name,
-                        business_goals=state.business_goals,
-                        session_id=orch.session_id,
-                    )
-                    if result.status == "success":
-                        st.session_state["roadmap_data"] = result.data
+                    roadmap_res = orch.run_roadmap_generation()
+                    if roadmap_res:
+                        st.session_state["roadmap_data"] = roadmap_res
                     else:
-                        render_error_banner(f"Roadmap generation failed: {result.error}")
+                        render_error_banner("Roadmap generation failed. Check Error Logs for details.")
 
             roadmap = st.session_state.get("roadmap_data")
             if roadmap:
@@ -832,10 +916,10 @@ elif "Roadmap" in nav:
                                 {label}
                             </div>
                             <div style="color:#f1f5f9; font-weight:600; font-size:0.85rem; margin-bottom:4px;">
-                                🎯 {bdata.get('theme', '')}
+                                🎯 {safe_html(bdata.get('theme', ''))}
                             </div>
                             <div style="color:#94a3b8; font-size:0.8rem; margin-bottom:10px;">
-                                {bdata.get('objective', '')}
+                                {safe_html(bdata.get('objective', ''))}
                             </div>
                         </div>
                         """, unsafe_allow_html=True)
@@ -873,25 +957,59 @@ elif "Roadmap" in nav:
 
 # ─── SESSION HISTORY TAB ──────────────────────────────────────────────────────
 elif "Session History" in nav:
-    st.markdown("## 🗄️ Session History")
+    st.markdown("## 🗄️ Session History & Workspace Backup")
+    ws_id = st.session_state.get("workspace_id", "default")
+    backend_info = get_storage_backend_info()
+    if not backend_info.get("persistent_across_restarts"):
+        st.warning(f"⚠️ **Storage:** {backend_info['description']}")
+    else:
+        st.info(f"💾 **Storage:** {backend_info['description']} • Workspace: `{ws_id}`")
+
     try:
         from memory.long_term import LongTermMemory
-        ltm = LongTermMemory()
+        ltm = LongTermMemory(workspace_id=ws_id)
+
+        col_bk1, col_bk2 = st.columns(2)
+        with col_bk1:
+            backup_payload = ltm.export_backup()
+            st.download_button(
+                "💾 Download Workspace Backup (JSON)",
+                data=json.dumps(backup_payload, indent=2),
+                file_name=f"sprintcraft_backup_{ws_id}.json",
+                mime="application/json",
+                use_container_width=True,
+                key="download_ws_backup_btn",
+            )
+        with col_bk2:
+            restore_file = st.file_uploader(
+                "Restore Workspace Backup (JSON)",
+                type=["json"],
+                key="restore_ws_backup_uploader",
+            )
+            if restore_file is not None:
+                try:
+                    loaded_bk = json.loads(restore_file.getvalue().decode("utf-8"))
+                    restored_counts = ltm.restore_backup(loaded_bk)
+                    st.success(f"✅ Restored workspace records: {restored_counts}")
+                except Exception as restore_err:
+                    render_error_banner(f"Backup restore failed: {restore_err}")
+
+        st.markdown("---")
         sessions = ltm.list_sessions()
         if sessions:
             for s in sessions:
                 st.markdown(f"""
                 <div style="background:#111827; border:1px solid #1e293b; border-radius:10px;
                             padding:12px 16px; margin:6px 0;">
-                    <strong style="color:#f1f5f9;">{s.get('product_name','')}</strong>
+                    <strong style="color:#f1f5f9;">{safe_html(s.get('product_name',''))}</strong>
                     <span style="color:#64748b; font-size:0.8rem; float:right;">
-                        {s.get('created_at','')[:19]}
+                        {safe_html(s.get('created_at','')[:19])}
                     </span><br>
-                    <span style="color:#94a3b8; font-size:0.8rem;">ID: {s.get('session_id','')}</span>
+                    <span style="color:#94a3b8; font-size:0.8rem;">ID: {safe_html(s.get('session_id',''))}</span>
                 </div>
                 """, unsafe_allow_html=True)
         else:
-            st.info("No session history found.")
+            st.info("No session history found for this workspace.")
     except Exception as e:
         st.warning(f"Could not load session history: {e}")
 
@@ -899,22 +1017,23 @@ elif "Session History" in nav:
 # ─── ERROR LOGS TAB ───────────────────────────────────────────────────────────
 elif "Error Logs" in nav:
     st.markdown("## ⚙️ Error Logs")
+    ws_id = st.session_state.get("workspace_id", "default")
     try:
         from memory.long_term import LongTermMemory
-        ltm = LongTermMemory()
+        ltm = LongTermMemory(workspace_id=ws_id)
         errors = ltm.get_errors()
         if errors:
             for err in errors:
                 st.markdown(f"""
                 <div style="background:rgba(239,68,68,0.05); border:1px solid rgba(239,68,68,0.2);
                             border-radius:10px; padding:12px 16px; margin:6px 0;">
-                    <strong style="color:#ef4444;">{err.get('agent_name','')}</strong>
-                    <span style="color:#64748b; font-size:0.8rem; float:right;">{err.get('timestamp','')[:19]}</span><br>
-                    <span style="color:#94a3b8; font-size:0.85rem;">{err.get('error_message','')[:200]}</span>
+                    <strong style="color:#ef4444;">{safe_html(err.get('agent_name',''))}</strong>
+                    <span style="color:#64748b; font-size:0.8rem; float:right;">{safe_html(err.get('timestamp','')[:19])}</span><br>
+                    <span style="color:#94a3b8; font-size:0.85rem;">{safe_html(err.get('error_message','')[:200])}</span>
                 </div>
                 """, unsafe_allow_html=True)
         else:
-            st.success("✅ No errors logged.")
+            st.success("✅ No errors logged for this workspace.")
     except Exception as e:
         st.warning(f"Could not load error logs: {e}")
 

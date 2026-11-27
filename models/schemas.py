@@ -63,6 +63,13 @@ class Competitor(BaseModel):
     recent_launches: List[str] = Field(default_factory=list)
 
 
+class ResearchSource(BaseModel):
+    title: str
+    url: str
+    retrieved_at: str
+    query: Optional[str] = None
+
+
 class CompetitorAnalysis(BaseModel):
     product_name: str
     competitors: List[Competitor] = Field(default_factory=list)
@@ -71,6 +78,9 @@ class CompetitorAnalysis(BaseModel):
     threats: List[str] = Field(default_factory=list)
     opportunities: List[str] = Field(default_factory=list)
     analysis_summary: str
+    researched_sources: List[ResearchSource] = Field(default_factory=list)
+    data_provenance: Literal["web_researched", "ai_inferred", "mixed", "simulated"] = "ai_inferred"
+    researched_at: Optional[str] = None
 
 
 # ─────────────────────────────────────────────
@@ -199,7 +209,8 @@ class SprintPlan(BaseModel):
 
 class AgentStatus(BaseModel):
     agent_name: str
-    status: Literal["pending", "running", "success", "error", "skipped"]
+    status: Literal["pending", "running", "success", "simulated", "error", "skipped"]
+    source: Literal["ai", "simulation", "error", "pending"] = "pending"
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
     error_message: Optional[str] = None
@@ -208,12 +219,14 @@ class AgentStatus(BaseModel):
 
 class OrchestratorState(BaseModel):
     session_id: str
+    workspace_id: str = "default"
     product_name: str
     business_goals: List[str] = Field(default_factory=list)
     engineering_capacity: int = 40
     team_size: int = 5
     sprint_number: int = 1
     agent_statuses: Dict[str, AgentStatus] = Field(default_factory=dict)
+    agent_sources: Dict[str, str] = Field(default_factory=dict)
     feedback_analysis: Optional[FeedbackAnalysis] = None
     competitor_analysis: Optional[CompetitorAnalysis] = None
     product_analytics: Optional[ProductAnalytics] = None
@@ -231,6 +244,7 @@ class ErrorLog(BaseModel):
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
     agent_name: str
     session_id: str
+    workspace_id: str = "default"
     error_message: str
     retry_count: int = 0
     status: Literal["retrying", "failed", "resolved"] = "failed"
@@ -238,7 +252,8 @@ class ErrorLog(BaseModel):
 
 class AgentResult(BaseModel):
     agent: str
-    status: Literal["success", "error"]
+    status: Literal["success", "simulated", "error"]
+    source: Literal["ai", "simulation", "error"] = "ai"
     data: Optional[Any] = None
     error: Optional[str] = None
     execution_time_ms: Optional[int] = None

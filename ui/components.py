@@ -2,12 +2,18 @@
 Reusable UI components for the AI Product Manager Streamlit app.
 """
 from __future__ import annotations
+import html
 import json
 from typing import Any, Dict, List, Optional
 import streamlit as st
 import plotly.graph_objects as go
 import plotly.express as px
 import pandas as pd
+
+
+def safe_html(value: Any) -> str:
+    """Escape untrusted user or LLM text before interpolating into HTML."""
+    return html.escape("" if value is None else str(value), quote=True)
 
 
 # ─── Color Palette ────────────────────────────────────────────────────────────
@@ -34,6 +40,7 @@ STATUS_ICONS = {
     "pending": "⏳",
     "running": "🔄",
     "success": "✅",
+    "simulated": "🧪",
     "error": "❌",
     "skipped": "⏭️",
 }
@@ -52,7 +59,7 @@ def render_header():
             </div>
             <div class="status-badge-live">
                 <span class="status-dot"></span>
-                <span>System Online • Gemini 2.0 Live</span>
+                <span>System Online • Gemini 3.8 Live</span>
             </div>
             <a href="https://sprint-craft.streamlit.app" target="_blank"
                style="text-decoration:none; background:rgba(56,189,248,0.08);
@@ -110,19 +117,22 @@ def render_workflow_steps(current_step: int):
 # ─── Agent Status Cards ───────────────────────────────────────────────────────
 
 def render_agent_status_card(agent_name: str, status: str, message: str = ""):
-    """Render a single agent status card."""
+    """Render a single agent status card with HTML-escaped message."""
     icon = AGENT_ICONS.get(agent_name, "🤖")
     status_icon = STATUS_ICONS.get(status, "⏳")
-    display_name = agent_name.replace("_", " ").title()
+    display_name = safe_html(agent_name.replace("_", " ").title())
+    safe_msg = safe_html(message)
 
     bg_colors = {
         "success": "rgba(16,185,129,0.08)",
+        "simulated": "rgba(245,158,11,0.10)",
         "running": "rgba(59,130,246,0.08)",
         "error": "rgba(239,68,68,0.08)",
         "pending": "rgba(100,116,139,0.05)",
     }
     border_colors = {
         "success": "#10b981",
+        "simulated": "#f59e0b",
         "running": "#3b82f6",
         "error": "#ef4444",
         "pending": "#374151",
@@ -130,6 +140,7 @@ def render_agent_status_card(agent_name: str, status: str, message: str = ""):
 
     bg = bg_colors.get(status, "rgba(100,116,139,0.05)")
     border = border_colors.get(status, "#374151")
+    status_label = " (Demo)" if status == "simulated" else ""
 
     st.markdown(f"""
     <div style="background:{bg}; border:1px solid {border}; border-left:3px solid {border};
@@ -139,9 +150,9 @@ def render_agent_status_card(agent_name: str, status: str, message: str = ""):
             <span style="font-size:1.3rem;">{icon}</span>
             <div>
                 <div style="font-weight:600; color:#f1f5f9; font-size:0.9rem;">
-                    {status_icon} {display_name}
+                    {status_icon} {display_name}{status_label}
                 </div>
-                {f'<div style="color:#94a3b8; font-size:0.78rem; margin-top:2px;">{message}</div>' if message else ''}
+                {f'<div style="color:#94a3b8; font-size:0.78rem; margin-top:2px;">{safe_msg}</div>' if safe_msg else ''}
             </div>
         </div>
     </div>
@@ -153,19 +164,19 @@ def render_all_agent_statuses(agent_statuses: Dict[str, Any]):
     agent_order = [
         "feedback_agent", "competitor_agent", "analytics_agent",
         "prioritization_agent", "human_approval",
-        "prd_agent", "sprint_agent"
+        "prd_agent", "sprint_agent", "roadmap_agent"
     ]
     for agent in agent_order:
         if agent in agent_statuses:
             status_obj = agent_statuses[agent]
             if isinstance(status_obj, dict):
                 status = status_obj.get("status", "pending")
-                msg = status_obj.get("error_message", "")
+                msg = status_obj.get("message") or status_obj.get("error_message") or ""
             else:
                 status = getattr(status_obj, "status", "pending")
                 msg = getattr(status_obj, "error_message", "") or ""
             render_agent_status_card(agent, status, msg)
-        else:
+        elif agent != "roadmap_agent":
             render_agent_status_card(agent, "pending")
 
 
@@ -266,12 +277,12 @@ def render_feature_approval(features: List[Dict]) -> List[Dict]:
                                      padding:2px 10px; border-radius:20px; font-size:0.75rem; font-weight:700;">
                             {priority}
                         </span>
-                        <span style="color:#f1f5f9; font-weight:600;">{feat.get('feature','')}</span>
+                        <span style="color:#f1f5f9; font-weight:600;">{safe_html(feat.get('feature',''))}</span>
                         <span style="color:#94a3b8; font-size:0.8rem;">Score: {score:.1f}/10</span>
                     </div>
-                    <p style="color:#94a3b8; font-size:0.82rem; margin:0;">{feat.get('reason','')[:150]}</p>
+                    <p style="color:#94a3b8; font-size:0.82rem; margin:0;">{safe_html(feat.get('reason','')[:150])}</p>
                     <p style="color:#64748b; font-size:0.78rem; margin:4px 0 0 0;">
-                        Effort: {feat.get('estimated_effort','TBD')}
+                        Effort: {safe_html(feat.get('estimated_effort','TBD'))}
                     </p>
                 </div>
                 """, unsafe_allow_html=True)
@@ -292,9 +303,9 @@ def render_feature_approval(features: List[Dict]) -> List[Dict]:
 
 def render_prd(prd: Dict):
     """Render a PRD document in a nicely formatted view."""
-    feature_name = prd.get("feature_name", "Feature")
-    priority = prd.get("priority", "P1")
-    color = PRIORITY_COLORS.get(priority, "#6b7280")
+    feature_name = safe_html(prd.get("feature_name", "Feature"))
+    priority = safe_html(prd.get("priority", "P1"))
+    color = PRIORITY_COLORS.get(prd.get("priority", "P1"), "#6b7280")
 
     st.markdown(f"""
     <div style="background:rgba(26,34,53,0.9); border:1px solid #1e293b;
@@ -444,8 +455,8 @@ def render_sprint_board(sprint: Dict):
             st.markdown(f"""
             <div style="border-top:3px solid {color}; background:rgba(26,34,53,0.8);
                         border-radius:10px; padding:12px; margin-bottom:16px;">
-                <div style="color:{color}; font-weight:700; margin-bottom:8px;">
-                    {team_name} Team ({total_sp} SP)
+                    <div style="color:{color}; font-weight:700; margin-bottom:8px;">
+                    {safe_html(team_name)} Team ({total_sp} SP)
                 </div>
             """, unsafe_allow_html=True)
 
@@ -455,11 +466,11 @@ def render_sprint_board(sprint: Dict):
                 <div style="background:rgba(255,255,255,0.03); border:1px solid #1e293b;
                             border-radius:8px; padding:8px 10px; margin:4px 0;">
                     <div style="color:#f1f5f9; font-size:0.85rem; font-weight:500;">
-                        {p_icon} {task.get('task','')}
+                        {p_icon} {safe_html(task.get('task',''))}
                     </div>
                     <div style="display:flex; justify-content:space-between; margin-top:4px;">
                         <span style="color:#64748b; font-size:0.75rem;">
-                            {task.get('description','')[:50]}...
+                            {safe_html(task.get('description','')[:50])}...
                         </span>
                         <span style="background:rgba(59,130,246,0.1); color:#3b82f6;
                                      padding:1px 8px; border-radius:10px; font-size:0.75rem;
@@ -640,20 +651,20 @@ def render_feedback_issues(issues: List[Dict]):
                     padding:12px 16px; margin:6px 0;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
                 <span style="color:#f1f5f9; font-weight:600; font-size:0.9rem;">
-                    {issue.get('issue', '')}
+                    {safe_html(issue.get('issue', ''))}
                 </span>
                 <div style="display:flex; gap:8px; align-items:center;">
                     <span style="color:{color}; font-size:0.75rem; font-weight:700;">
-                        {issue.get('impact', '')}
+                        {safe_html(issue.get('impact', ''))}
                     </span>
                     <span style="background:rgba(255,255,255,0.06); color:#94a3b8;
                                  padding:2px 8px; border-radius:10px; font-size:0.75rem;">
-                        {issue.get('frequency', 0)} mentions
+                        {safe_html(issue.get('frequency', 0))} mentions
                     </span>
                 </div>
             </div>
             <div style="color:#64748b; font-size:0.78rem; margin-top:4px;">
-                {issue.get('category', '')} • {issue.get('sentiment', '')}
+                {safe_html(issue.get('category', ''))} • {safe_html(issue.get('sentiment', ''))}
             </div>
         </div>
         """, unsafe_allow_html=True)
@@ -666,7 +677,20 @@ def render_success_banner(message: str):
                 border-radius:12px; padding:16px 20px; margin:16px 0; text-align:center;">
         <span style="font-size:1.5rem;">✅</span>
         <span style="color:#10b981; font-weight:600; font-size:1rem; margin-left:10px;">
-            {message}
+            {safe_html(message)}
+        </span>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+def render_warning_banner(message: str):
+    """Render a warning notification banner (e.g. simulation fallback active)."""
+    st.markdown(f"""
+    <div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35);
+                border-radius:12px; padding:16px 20px; margin:16px 0; text-align:center;">
+        <span style="font-size:1.3rem;">⚠️</span>
+        <span style="color:#fbbf24; font-weight:600; font-size:0.95rem; margin-left:10px;">
+            {safe_html(message)}
         </span>
     </div>
     """, unsafe_allow_html=True)
@@ -679,7 +703,7 @@ def render_error_banner(message: str):
                 border-radius:12px; padding:16px 20px; margin:16px 0;">
         <span style="font-size:1.2rem;">❌</span>
         <span style="color:#ef4444; font-weight:500; font-size:0.9rem; margin-left:10px;">
-            {message}
+            {safe_html(message)}
         </span>
     </div>
     """, unsafe_allow_html=True)

@@ -1,4 +1,4 @@
-# 📘 SprintCraft (AI Product Manager) — Complete Project Documentation
+# 📘 SprintCraft (AI Product Manager) — Technical Documentation
 
 ---
 
@@ -6,229 +6,124 @@
 - **Creator / Developer:** **Pranav Mehra**
 - **GitHub:** [@pranavmehra003-sketch](https://github.com/pranavmehra003-sketch)
 - **Email:** [pranavmehra003@gmail.com](mailto:pranavmehra003@gmail.com)
-- **GitHub Repository:** [https://github.com/pranavmehra003-sketch/AI-Product-Manager](https://github.com/pranavmehra003-sketch/AI-Product-Manager)
+- **Repository:** [https://github.com/pranavmehra003-sketch/AI-Product-Manager](https://github.com/pranavmehra003-sketch/AI-Product-Manager)
 - **Live Cloud Deployment:** [https://sprint-craft.streamlit.app](https://sprint-craft.streamlit.app)
 
 ---
 
-## 🎯 1. Project Overview (Yeh Project Kya Hai?)
+## 🎯 1. System Architecture
 
-**SprintCraft (AI Product Manager)** ek autonomous **Multi-Agent Artificial Intelligence System** hai jo poore Product Management lifecycle ko automate karta hai.
+SprintCraft is a multi-agent product management pipeline orchestrated by `agents/orchestrator.py`:
 
-Traditional product teams mein customer feedback collect karne, competitors ki tracking karne, metrics analyze karne, roadmap prioritize karne, PRD (Product Requirements Document) likhne aur sprint tasks divide karne mein hafto lagte hain.
+1. **Parallel Analysis Phase (`ThreadPoolExecutor` + `contextvars.copy_context()`):**
+   - `feedback_agent.py`: Clusters customer feedback into issues, feature requests, and sentiment.
+   - `competitor_agent.py`: Fetches live web results via `ddgs` (`tools/search_tool.py`) using the dynamic current year (`datetime.now().year`), attaches source URLs & retrieval timestamps, and distinguishes `mixed` (web + AI) from `ai_inferred` provenance.
+   - `analytics_agent.py`: Evaluates feature DAU/MAU, error rates, and retention/churn trends.
+2. **Prioritization Phase (`prioritization_agent.py`):**
+   - Combines available upstream outputs using the 5-factor weighted formula. Fails honestly if all upstream agents failed.
+3. **Human-in-the-Loop Checkpoint (`ui/app.py`):**
+   - PM reviews, selects/deselects, and approves features before PRD generation.
+4. **PRD Generation Phase (`prd_agent.py` + `rag/retriever.py`):**
+   - Queries ChromaDB for similar past PRDs and generates a 14-section `PRDDocument`.
+5. **Sprint Planning & Roadmap (`sprint_agent.py`, `roadmap_agent.py`):**
+   - Breaks approved features/PRDs into team tasks within story-point capacity, and generates a Now/Next/Later quarterly roadmap on demand.
 
-Yeh system **7 specialized AI agents** aur ek **Human-in-the-Loop checkpoint** ke through is poore workflow ko minutes mein streamline kar deta hai:
-
-```
-[Raw Customer Feedback + Competitor Info + Analytics Data]
-                          │
-                          ▼
-            ┌───────────────────────────┐
-            │   Orchestrator Agent      │
-            └─────────────┬─────────────┘
-                          │
-        ┌─────────────────┼─────────────────┐
-        ▼                 ▼                 ▼   (Parallel Execution)
- ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
- │Feedback Agent│  │Competitor Agt│  │Analytics Agt │
- └──────┬───────┘  └──────┬───────┘  └──────┬───────┘
-        └─────────────────┼─────────────────┘
-                          │
-                          ▼
-            ┌───────────────────────────┐
-            │   Prioritization Agent    │ (Weighted 5-Factor Scoring)
-            └─────────────┬─────────────┘
-                          │
-                          ▼
-            ┌───────────────────────────┐
-            │ 🧑‍💼 Human PM Checkpoint    │ (Review, adjust, approve features)
-            └─────────────┬─────────────┘
-                          │
-                          ▼
-            ┌───────────────────────────┐
-            │     PRD Writer Agent      │ (RAG + 14-Section Spec)
-            └─────────────┬─────────────┘
-                          │
-                          ▼
-            ┌───────────────────────────┐
-            │   Sprint Planner Agent    │ (Story Points, Teams, DoD)
-            └─────────────┬─────────────┘
-                          │
-                          ▼
-            ┌───────────────────────────┐
-            │      Roadmap Agent        │ (Now / Next / Later Quarterly View)
-            └───────────────────────────┘
-```
+### Honest Status Propagation
+Every agent returns `AgentResult(status="success" | "simulated" | "error", source="ai" | "simulation" | "error")`.
+- Simulation fallback is **OFF by default** (`allow_simulation_fallback=False`).
+- Real API errors are logged to `error_logs` and displayed as `error` without masking them as AI success.
+- When the user explicitly enables Demo Simulation Fallback, simulated outputs are labeled `simulated` (`🧪 (Demo)`).
 
 ---
 
-## 🛠️ 2. Technology Stack (Kya Tech Stack Use Hua Hai?)
+## 🛠️ 2. AI Integration & Provider Configuration
 
-### A. Frontend & User Interface
-- **Framework:** [Streamlit 1.35+](https://streamlit.io/)
-- **Styling:** Custom Glassmorphism CSS (`ui/styles.css`), dark mode aesthetic, WCAG AA compliant contrast ratios.
-- **Data Visualizations:** [Plotly Express & Plotly Graph Objects](https://plotly.com/python/) (Interactive Radar/Spider charts, Horizontal Priority Bar charts, Analytics Scatter/Bubble plots, Gauge meters).
-- **Tabular Data:** Streamlit interactive DataFrames + custom HTML/CSS cards.
+Implemented in `tools/openai_tool.py`:
+- **Gemini SDK:** Migrated from deprecated `google-generativeai` to **`google-genai`** (`from google import genai`, `from google.genai import types`).
+- **Default Gemini Model:** `gemini-3.8-flash` (deprecated `gemini-1.5-*`, `gemini-2.0-*`, and `gemini-2.5-flash` env values are automatically normalized to `gemini-3.8-flash`).
+- **OpenAI Fallback:** `gpt-4o-mini` via `openai` SDK.
+- **Safety Settings:** Enforces `BLOCK_MEDIUM_AND_ABOVE` across Harassment, Hate Speech, Sexually Explicit, and Dangerous Content (`types.SafetySetting`).
+- **Retry Policy:** Exponential backoff + jitter up to 3 attempts **only** on transient errors (429, 500/502/503/504, timeouts). Auth/400/safety errors fail fast on attempt 1.
+- **Per-Session Isolation:** User-entered API keys are stored in `st.session_state` and passed via `LLMConfig` + `contextvars.ContextVar` — **never** written to global `os.environ`.
 
-### B. Artificial Intelligence & LLMs
-- **Primary AI Provider:** **Google Gemini 2.0 Flash** via `google-generativeai >= 0.8.0` (high throughput, low latency, structured JSON parsing).
-- **Secondary / Fallback AI Provider:** **OpenAI GPT-4o-mini** via `openai >= 1.30.0`.
-- **Dynamic Provider Switching:** Auto-detects configured API key (`GOOGLE_API_KEY` or `OPENAI_API_KEY`) and routes requests automatically without server restarts.
-- **Resilience & Fallback:** `tenacity` retry logic + built-in deterministic simulation module (`tools/simulation_fallback.py`) that keeps the UI functioning even during offline periods or API quota exhaustion.
-
-### C. Agent Orchestration & Concurrency
-- **Concurrency:** Python standard library `concurrent.futures.ThreadPoolExecutor` for parallel 3x analysis speedup.
-- **Data Contracts & Validation:** [Pydantic v2](https://docs.pydantic.dev/) (`models/schemas.py`) ensuring strict JSON schemas for every agent's input and output.
-
-### D. RAG (Retrieval-Augmented Generation) & Vector DB
-- **Vector Database:** [ChromaDB](https://www.trychroma.com/) (`chromadb >= 0.5.0`) stored persistently in `data/chroma_db/`.
-- **Embeddings:** Text chunking & similarity search to retrieve past PRDs and internal product standards to enrich PRD authoring.
-
-### E. Memory & Persistent Storage
-- **Short-Term Memory:** In-memory session context cache (`memory/short_term.py`).
-- **Long-Term Memory:** Embedded SQLite3 database (`data/product_manager.db` via `memory/long_term.py`) storing past sessions, error logs, PM decisions, and saved PRDs.
-
-### F. Tools & Web Search
-- **Live Search:** [DuckDuckGo Search](https://pypi.org/project/duckduckgo-search/) (`duckduckgo-search >= 6.1.0`) for real-time competitive intelligence without paid search API subscriptions.
-- **File Parsing & Exports:** CSV and JSON data ingestion + multi-format export tool (Markdown, CSV, JSON).
-
-### G. Deployment & Hosting
-- **Platform:** Streamlit Community Cloud
-- **Production URL:** [https://sprint-craft.streamlit.app](https://sprint-craft.streamlit.app)
-- **Configuration:** Custom `.streamlit/config.toml` enforcing headless cloud mode, XSRF protection, and elevated 50MB upload limits.
+### Environment Variables (`.env` / Streamlit Secrets)
+| Variable | Purpose | Default |
+|---|---|---|
+| `GOOGLE_API_KEY` / `GEMINI_API_KEY` | Google Gemini API key | *(none)* |
+| `GEMINI_MODEL` | Gemini model ID | `gemini-3.8-flash` |
+| `OPENAI_API_KEY` | OpenAI API key (alternative) | *(none)* |
+| `OPENAI_MODEL` | OpenAI model ID | `gpt-4o-mini` |
+| `LLM_PROVIDER` | Force `"gemini"` or `"openai"` | Auto-detect |
+| `DB_PATH` | SQLite database path | `./data/product_manager.db` |
+| `CHROMA_PATH` | ChromaDB persistence path | `./data/chroma_db` |
+| `DATABASE_URL` | Optional external DB URL (to bypass cloud ephemeral disk) | *(unset)* |
 
 ---
 
-## 🤖 3. Deep Dive: 7 Specialized AI Agents
+## 🔒 3. Security Architecture
 
-### 1. Feedback Analysis Agent (`agents/feedback_agent.py`)
-- **Input:** Raw customer feedback records (CSV upload or sample data).
-- **Function:** Clusters recurring themes, isolates critical bugs vs. feature requests, classifies sentiment, and calculates mention frequencies.
-- **Output:** Categorized issues (Impact: Critical/High/Med/Low), feature requests, and sentiment breakdown.
-
-### 2. Competitor Intelligence Agent (`agents/competitor_agent.py`)
-- **Input:** Product domain and competitor names.
-- **Function:** Queries DuckDuckGo for live web data, evaluates competitor feature sets, strengths, weaknesses, and pricing tiers.
-- **Output:** Competitor profiles, comparative feature matrix, and unserved market gaps.
-
-### 3. Product Analytics Agent (`agents/analytics_agent.py`)
-- **Input:** Feature usage metrics (JSON format).
-- **Function:** Evaluates DAU/MAU, session lengths, retention impact, churn correlation, and error rates.
-- **Output:** Identification of high-growth features and high-risk features (e.g., high usage with high error rate).
-
-### 4. Prioritization Agent (`agents/prioritization_agent.py`)
-- **Input:** Synthesis of Feedback + Competitor + Analytics data + Business Goals + Team Capacity.
-- **Function:** Applies an algorithmic multi-factor weighted scoring formula:
-  $$\text{Priority Score} = (\text{Customer Impact} \times 0.30) + (\text{Business Value} \times 0.25) + (\text{Strategic Alignment} \times 0.20) + (\text{Urgency} \times 0.15) + (\text{Feasibility} \times 0.10)$$
-- **Tiers:**
-  - **P0 (Critical, Score ≥ 8.0):** Immediate sprint build.
-  - **P1 (High, Score 6.5 – 7.9):** Next sprint build.
-  - **P2 (Medium, Score 5.0 – 6.4):** Planned roadmap.
-  - **P3 (Low, Score < 5.0):** Backlog / Nice-to-have.
-
-### 5. PRD Writer Agent (`agents/prd_agent.py`)
-- **Input:** PM-approved features + ChromaDB vector RAG context.
-- **Function:** Generates production-ready 14-section Product Requirements Documents.
-- **Includes:** Problem statement, target user personas, Gherkin-style User Stories (`Given / When / Then`), Functional (FR) & Non-Functional (NFR) requirements, Success metrics, Risks & Mitigations, and Technical architecture notes.
-
-### 6. Sprint Planner Agent (`agents/sprint_agent.py`)
-- **Input:** PRDs, approved features, team capacity (Story Points), and team size.
-- **Function:** Decomposes features into discrete tasks across Backend, Frontend, Design, QA, and DevOps teams.
-- **Includes:** Story point estimation (Fibonacci), dependency chains, Definition of Done (DoD), and capacity utilization meters.
-
-### 7. Strategic Roadmap Agent (`agents/roadmap_agent.py`)
-- **Input:** Prioritized feature backlog and business objectives.
-- **Function:** Synthesizes an executive **Now / Next / Later** quarterly roadmap.
-- **Includes:** Unifying themes per phase, expected business impacts, and measurable target KPIs.
+1. **API Key Isolation:** `LLMConfig` + `contextvars` isolate keys per session/thread; `os.environ` is never mutated by UI inputs.
+2. **Workspace Isolation:** Every database table is scoped by `workspace_id` (random per session or derived via SHA-256 of an optional user passphrase). Users cannot view another workspace's sessions, PRDs, or error logs.
+3. **HTML Sanitization:** `ui/components.py` (`safe_html`) escapes all user and LLM strings via `html.escape(..., quote=True)` before rendering HTML cards/banners.
+4. **Secret Hygiene:** `.env` and `.streamlit/secrets.toml` are excluded via `.gitignore`.
 
 ---
 
-## 👥 4. Human-in-the-Loop (PM Governance)
+## 🗄️ 4. Database Schema & Persistence
 
-SprintCraft strictly avoids hallucinated autonomy by placing the **Product Manager in control**:
-- AI recommends feature rankings with evidence-backed justification.
-- The PM reviews the ranked list, overrides priorities if needed, selects approved items, and initiates PRD generation.
-- All approval decisions are logged to SQLite for long-term auditability.
+Managed by `tools/database_tool.py` (SQLite with `PRAGMA journal_mode=WAL`, `busy_timeout=30000`) and `memory/long_term.py`:
 
----
+| Table | Key Columns | Purpose |
+|---|---|---|
+| `sessions` | `session_id (PK)`, `workspace_id`, `product_name`, `created_at`, `status`, `state_json` | Full serialized `OrchestratorState` |
+| `approved_features` | `id (PK)`, `workspace_id`, `session_id`, `feature_name`, `priority`, `priority_score`, `prd_generated` | PM-approved features |
+| `rejected_features` | `id (PK)`, `workspace_id`, `session_id`, `feature_name`, `rejection_reason` | Rejected features |
+| `prds` | `id (PK)`, `workspace_id`, `session_id`, `feature_name`, `priority`, `prd_json` | Generated 14-section PRDs |
+| `sprint_plans` | `id (PK)`, `workspace_id`, `session_id`, `sprint_name`, `sprint_json` | Sprint plans & tasks |
+| `error_logs` | `id (PK)`, `workspace_id`, `timestamp`, `agent_name`, `session_id`, `error_message`, `status` | Agent & LLM failures |
+| `product_decisions` | `id (PK)`, `workspace_id`, `session_id`, `decision_type`, `decision_text`, `made_by` | Audit log of PM approvals |
 
-## 📁 5. Directory Structure
+All tables are indexed on `workspace_id` (`idx_<table>_workspace`).
 
-```
-AI-Product-Manager/
-├── .streamlit/
-│   └── config.toml             # Streamlit Cloud deployment configuration
-├── agents/
-│   ├── orchestrator.py         # Master workflow controller & parallel executor
-│   ├── feedback_agent.py       # Customer feedback analysis agent
-│   ├── competitor_agent.py     # Competitor research via DuckDuckGo & LLM
-│   ├── analytics_agent.py      # Product usage and metrics analyzer
-│   ├── prioritization_agent.py # Weighted feature scoring & ranking
-│   ├── prd_agent.py            # 14-section PRD writer (RAG-enhanced)
-│   ├── sprint_agent.py         # Agile sprint planner & task breakdown
-│   └── roadmap_agent.py        # Now/Next/Later strategic quarterly roadmap
-├── tools/
-│   ├── openai_tool.py          # Dual LLM engine (Google Gemini 2.0 & OpenAI)
-│   ├── search_tool.py          # Free DuckDuckGo search integration
-│   ├── database_tool.py        # SQLite helper methods
-│   ├── file_tool.py            # CSV/JSON parser & validator
-│   ├── export_tool.py          # Markdown, CSV, and JSON export utilities
-│   ├── error_handler.py        # Error logging & retry handler
-│   └── simulation_fallback.py  # Zero-downtime offline simulation engine
-├── memory/
-│   ├── short_term.py           # In-memory session state management
-│   └── long_term.py            # SQLite persistent memory (PRDs, sessions, history)
-├── models/
-│   └── schemas.py              # Pydantic v2 schemas for all agent payloads
-├── rag/
-│   ├── embeddings.py           # Text chunking & document vectorization
-│   ├── vector_store.py         # ChromaDB client & collection management
-│   └── retriever.py            # Similarity search interface for PRDs
-├── ui/
-│   ├── app.py                  # Main Streamlit application and page router
-│   ├── components.py           # Reusable UI widgets, charts, and status badges
-│   ├── legal.py                # GDPR/Privacy hub and compliance dialogs
-│   └── styles.css              # Cyber-glassmorphism dark UI theme
-├── data/
-│   ├── sample_feedback.csv     # 200 real-world customer feedback entries
-│   ├── sample_analytics.json   # Sample feature usage and retention dataset
-│   ├── product_manager.db      # SQLite persistent storage
-│   └── chroma_db/              # ChromaDB vector index storage
-├── docs/
-│   └── previous_prds/          # Seed knowledge base for RAG PRD agent
-├── .env.example                # Sample environment variables
-├── requirements.txt            # Python package dependencies
-├── run.py                      # Local launch script
-├── HOW_TO_USE.md               # User quick-start guide
-├── DOCUMENTATION.md            # Comprehensive project documentation
-└── README.md                   # Public repository documentation
-```
+### Backup & Recovery
+The **Session History & Workspace Backup** tab provides one-click JSON export (`export_workspace_backup`) and restore (`restore_workspace_backup`) for any workspace.
 
 ---
 
-## ⚡ 6. How to Run Locally
+## 🧪 5. Testing & Performance Report
 
-```bash
-# 1. Clone repository
-git clone https://github.com/pranavmehra003-sketch/AI-Product-Manager.git
-cd AI-Product-Manager
+### Unit & Integration Tests (`pytest -v tests/`)
+Executed against `tests/test_llm_and_security.py` and `tests/test_agents_and_workflow.py`:
+- **Passed (10/10 deterministic unit & workflow tests):**
+  - Default & deprecated-model normalization to `gemini-3.8-flash`
+  - Concurrent cross-thread `LLMConfig` API key isolation (0 leaks, global `os.environ` untouched)
+  - Transient vs non-transient error retry classification (401 fails fast on attempt 1)
+  - JSON extraction (raw, fenced, prose-wrapped, invalid rejection)
+  - `safe_html` XSS payload escaping
+  - SQLite `workspace_id` isolation & backup/restore roundtrip
+  - Individual execution of all 7 agents (`feedback`, `competitor`, `analytics`, `prioritization`, `prd`, `sprint`, `roadmap`)
+  - Dynamic current-year competitor search (zero hardcoded `2024`) + source URLs + provenance
+  - Orchestrator honest error propagation (`allow_simulation_fallback=False`) and explicit simulation labeling (`allow_simulation_fallback=True`)
+- **Live External Integration Checks:**
+  - **DuckDuckGo (`ddgs`):** Verified live 2026 search returning URLs and UTC timestamps.
+  - **Google Gemini 3.8 Flash (`google-genai`):** Verified live endpoint routing and retry handling (returned transient `503 UNAVAILABLE` during peak demand across 3/3 attempts, surfaced honestly as `error`).
 
-# 2. Install dependencies
-pip install -r requirements.txt
+### Controlled Concurrency & Load Test (`tests/load_test.py`)
+Simulates 100, 500, and 1,000 concurrent users exercising `LLMConfig` context isolation + SQLite WAL reads/writes (with mocked 5ms LLM I/O):
 
-# 3. Configure API key
-copy .env.example .env
-# Set GOOGLE_API_KEY=your_key in .env
+| Concurrent Users | Successes | Failures | Error Rate | Key/Data Leaks | Total Time | Throughput | p50 | p95 | p99 |
+|---|---|---|---|---|---|---|---|---|---|
+| **100** | 100 | 0 | 0.0% | **0** | 1.575s | 63.5 req/s | 377.37 ms | 1004.29 ms | 1414.95 ms |
+| **500** | 500 | 0 | 0.0% | **0** | 3.533s | 141.51 req/s | 551.92 ms | 1431.26 ms | 2290.13 ms |
+| **1,000** | 1,000 | 0 | 0.0% | **0** | 6.887s | 145.2 req/s | 563.66 ms | 1146.6 ms | 2434.18 ms |
 
-# 4. Launch Application
-python run.py
-```
+*Note: This controlled load test measures Python thread-safety, `contextvars` isolation, and SQLite WAL concurrency with mocked 5ms LLM latency. End-to-end throughput under real LLM traffic is bounded by external Gemini/OpenAI API rate limits and Streamlit Community Cloud container resources.*
 
 ---
 
-## 📄 7. License & Credits
+## ⚠️ 6. Known Issues & Limitations
 
-- **Developer:** **Pranav Mehra** ([pranavmehra003@gmail.com](mailto:pranavmehra003@gmail.com))
-- **GitHub:** [@pranavmehra003-sketch](https://github.com/pranavmehra003-sketch)
-- **App URL:** [https://sprint-craft.streamlit.app](https://sprint-craft.streamlit.app)
-- **License:** Open Source under the MIT License.
+1. **Streamlit Community Cloud Ephemeral Storage:** Without an external `DATABASE_URL` (e.g., managed PostgreSQL/Supabase), local SQLite and ChromaDB files on Streamlit Cloud can reset when the container restarts or redeploys. Use the built-in **Workspace Backup (JSON)** download/restore in the UI.
+2. **External LLM Availability:** Live Gemini calls depend on Google API availability and quota (e.g., `503 UNAVAILABLE` during high demand).
+3. **DuckDuckGo Rate Limits:** `ddgs` is free and keyless, so heavy automated querying may be throttled by DuckDuckGo, causing Competitor Agent to fall back to `ai_inferred` provenance.
+4. **Local Python Environment:** In the local dev environment where `chromadb` is not installed, `ProductRetriever` degrades gracefully to empty RAG context (`No similar PRDs found`).

@@ -46,12 +46,12 @@ Roadmap Agent (on-demand)
 
 | Layer | Technology |
 |---|---|
-| UI | Streamlit (premium dark theme) |
-| AI | Google Gemini 2.0 Flash / OpenAI GPT-4o-mini |
-| Agents | Python with concurrent.futures (parallel) |
-| Database | SQLite (long-term memory) |
+| UI | Streamlit (premium dark theme, HTML-escaped) |
+| AI | Google Gemini 3.8 Flash (`google-genai`) / OpenAI `gpt-4o-mini` |
+| Agents | Python with `concurrent.futures` + `contextvars` isolation |
+| Database | SQLite WAL (workspace-isolated + JSON backup/restore) |
 | Vector DB | ChromaDB (RAG) |
-| Search | DuckDuckGo (free competitor research) |
+| Search | DuckDuckGo (`ddgs`, dynamic year + source URLs/dates) |
 
 ## ⚡ Quick Start
 
@@ -173,9 +173,11 @@ Priority Score =
 - ✅ Download PRDs as JSON **or Markdown** ✨
 - ✅ Download Sprint Plans as JSON **or Markdown** ✨
 - ✅ Download Feature Priorities as **CSV** ✨
-- ✅ Error logging and retry logic
-- ✅ Premium dark-themed Streamlit UI
-- ✅ Google Gemini 2.0 Flash support (default) ✨
+- ✅ Error logging and retry logic (transient-only exponential backoff)
+- ✅ Premium dark-themed Streamlit UI (HTML-escaped against XSS)
+- ✅ Google Gemini 3.8 Flash via `google-genai` SDK + per-session API key isolation
+- ✅ Workspace-isolated SQLite WAL storage + JSON Backup/Restore
+- ✅ Honest status propagation (Live AI vs Demo Simulation vs Error)
 
 ## 👨‍💻 Author & Credits
 
